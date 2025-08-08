@@ -103,6 +103,11 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
         # Freeze VAE and text encoder
         self.freeze_parameters()
 
+    def load_models(self):
+        """Load models - implemented in __init__ for FP8 training."""
+        # Models are loaded in __init__ for FP8 training
+        pass
+
     def convert_dit_to_fp8(self):
         """Convert DiT model to FP8 using torchao.float8."""
         try:
@@ -219,18 +224,17 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
         return loss
 
     def configure_optimizers(self):
-        # Use self.pipe.dit instead of self.pipe.denoising_model() since QwenImagePipeline doesn't have denoising_model method
+        """Configure optimizer for trainable parameters."""
         trainable_modules = filter(lambda p: p.requires_grad, self.pipe.dit.parameters())
         optimizer = torch.optim.AdamW(trainable_modules, lr=self.learning_rate)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self.num_epochs)
-        return {"optimizer": optimizer, "lr_scheduler": scheduler}
+        return optimizer
 
     def on_save_checkpoint(self, checkpoint):
         """Save only trainable parameters."""
         checkpoint.clear()
-        trainable_param_names = list(filter(lambda named_param: named_param[1].requires_grad, self.pipe.denoising_model().named_parameters()))
+        trainable_param_names = list(filter(lambda named_param: named_param[1].requires_grad, self.pipe.dit.named_parameters()))
         trainable_param_names = set([named_param[0] for named_param in trainable_param_names])
-        state_dict = self.pipe.denoising_model().state_dict()
+        state_dict = self.pipe.dit.state_dict()
         lora_state_dict = {}
         for name, param in state_dict.items():
             if name in trainable_param_names:

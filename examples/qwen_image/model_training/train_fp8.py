@@ -1,10 +1,63 @@
 import torch, os, json
 from diffsynth.pipelines.qwen_image import QwenImagePipeline, ModelConfig
 from diffsynth.trainers.fp8_training import FP8QwenImageTrainingModule
-from diffsynth.trainers.text_to_image import add_general_parsers, launch_training_task
+from diffsynth.trainers.text_to_image import add_general_parsers
+from diffsynth.trainers.utils import ImageDataset, ModelLogger, launch_training_task
 from diffsynth.models.lora import QwenImageLoRAConverter
 import argparse
+import lightning as pl
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+
+def launch_fp8_training_task(model, args):
+    """Custom launch function for FP8 training that uses ImageDataset."""
+    # dataset and data loader
+    dataset = ImageDataset(args=args)
+    train_loader = torch.utils.data.DataLoader(
+        dataset,
+        shuffle=True,
+        batch_size=args.batch_size,
+        num_workers=args.dataloader_num_workers
+    )
+
+    # train
+    if args.use_swanlab:
+        from swanlab.integration.pytorch_lightning import SwanLabLogger
+        swanlab_config = {"UPPERFRAMEWORK": "DiffSynth-Studio"}
+        swanlab_config.update(vars(args))
+        swanlab_logger = SwanLabLogger(
+            project="diffsynth_studio",
+            name="diffsynth_studio",
+            config=swanlab_config,
+            mode=args.swanlab_mode,
+            logdir=os.path.join(args.output_path, "swanlog"),
+        )
+        logger = [swanlab_logger]
+    else:
+        logger = None
+
+    trainer = pl.Trainer(
+        max_epochs=args.max_epochs,
+        accelerator="gpu",
+        devices="auto",
+        precision=args.precision,
+        strategy=args.training_strategy,
+        default_root_dir=args.output_path,
+        accumulate_grad_batches=args.accumulate_grad_batches,
+        callbacks=[pl.pytorch.callbacks.ModelCheckpoint(save_top_k=-1)],
+        logger=logger,
+    )
+    trainer.fit(model=model, train_dataloaders=train_loader)
+
+    # Upload models
+    if args.modelscope_model_id is not None and args.modelscope_access_token is not None:
+        print(f"Uploading models to modelscope. model_id: {args.modelscope_model_id} local_path: {trainer.log_dir}")
+        with open(os.path.join(trainer.log_dir, "configuration.json"), "w", encoding="utf-8") as f:
+            f.write('{"framework":"Pytorch","task":"text-to-image-synthesis"}\n')
+        from modelscope.hub.api import HubApi
+        api = HubApi()
+        api.login(args.modelscope_access_token)
+        api.push_model(model_id=args.modelscope_model_id, model_dir=trainer.log_dir)
 
 
 def qwen_image_fp8_parser():
@@ -259,5 +312,5 @@ if __name__ == "__main__":
         enable_fp8_attention=args.enable_fp8_attention,
     )
 
-    # Launch training
-    launch_training_task(model, args)
+    # Launch training with custom function
+    launch_fp8_training_task(model, args)

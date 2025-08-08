@@ -91,7 +91,7 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
                 torch_dtype=model_config.offload_dtype or dtype
             )
 
-        # Initialize pipeline with bf16 (for VAE compatibility)
+        # Initialize pipeline with bf16 (for VAE compatibility) - use auto device
         self.pipe = QwenImagePipeline(device="cpu", torch_dtype=torch.bfloat16)
         self.pipe.text_encoder = model_manager.fetch_model("qwen_image_text_encoder")
         self.pipe.dit = model_manager.fetch_model("qwen_image_dit")
@@ -103,7 +103,10 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
             from transformers import Qwen2Tokenizer
             self.pipe.tokenizer = Qwen2Tokenizer.from_pretrained(tokenizer_config.path)
 
-        # Note: FP8 conversion is done after LoRA injection in __init__
+    def on_fit_start(self):
+        """Move only DiT model to GPU, keep other components on CPU."""
+        if hasattr(self, 'pipe') and self.pipe.dit is not None:
+            self.pipe.dit = self.pipe.dit.to(self.device)
 
     def load_models(self):
         """Load models - implemented in __init__ for FP8 training."""
@@ -185,26 +188,32 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         """Training step with FP8 support."""
-        # Prepare inputs
+        # Data
         text, image = batch["text"], batch["image"]
 
-        # Encode text prompt
+        # Prepare input parameters - set device for pipeline
+        self.pipe.device = self.device
         prompt_emb = self.pipe.encode_prompt(text, positive=True)
 
-        # Encode image with VAE (keep in bf16 to avoid mixed dtype)
-        latents = self.pipe.vae_encoder(image.to(dtype=torch.bfloat16, device=self.device))
+        if "latents" in batch:
+            latents = batch["latents"].to(dtype=self.pipe.torch_dtype, device=self.device)
+        else:
+            latents = self.pipe.vae_encoder(image.to(dtype=self.pipe.torch_dtype, device=self.device))
 
-        # Prepare noise and timestep
         noise = torch.randn_like(latents)
         timestep_id = torch.randint(0, self.pipe.scheduler.num_train_timesteps, (1,))
-        timestep = self.pipe.scheduler.timesteps[timestep_id].to(dtype=self.pipe.torch_dtype, device=self.device)
-
-        # Prepare extra inputs
+        timestep = self.pipe.scheduler.timesteps[timestep_id].to(self.device)
         extra_input = self.pipe.prepare_extra_input(latents)
-
-        # Add noise to latents
         noisy_latents = self.pipe.scheduler.add_noise(latents, noise, timestep)
         training_target = self.pipe.scheduler.training_target(latents, noise, timestep)
+
+        # Move prompt embeddings to device if they contain tensors
+        if isinstance(prompt_emb, dict):
+            for key, value in prompt_emb.items():
+                if isinstance(value, torch.Tensor):
+                    prompt_emb[key] = value.to(self.device)
+        elif isinstance(prompt_emb, torch.Tensor):
+            prompt_emb = prompt_emb.to(self.device)
 
         # Forward pass through DiT with FP8 attention
         noise_pred = self.pipe.model_fn(

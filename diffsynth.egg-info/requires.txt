@@ -1,0 +1,17 @@
+accelerate
+controlnet-aux==0.0.7
+cupy-cuda12x
+einops
+ftfy
+imageio
+imageio[ffmpeg]
+modelscope
+pandas
+protobuf
+pynvml
+safetensors
+sentencepiece
+torch>=2.0.0
+torchao
+torchvision
+transformers

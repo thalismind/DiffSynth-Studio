@@ -228,27 +228,3 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
         if self.state_dict_converter is not None:
             lora_state_dict = self.state_dict_converter(lora_state_dict, alpha=self.lora_alpha)
         checkpoint.update(lora_state_dict)
-
-
-def add_fp8_training_parsers(parser):
-    """Add FP8 training specific arguments to parser."""
-    parser.add_argument(
-        "--enable_fp8_dit",
-        default=True,
-        action="store_true",
-        help="Enable FP8 training for DiT model",
-    )
-    parser.add_argument(
-        "--enable_fp8_attention",
-        default=True,
-        action="store_true",
-        help="Enable FP8 attention computation",
-    )
-    parser.add_argument(
-        "--fp8_scaling_type",
-        type=str,
-        default="dynamic",
-        choices=["dynamic", "delayed"],
-        help="FP8 scaling type for training",
-    )
-    return parser

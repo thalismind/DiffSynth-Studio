@@ -1,6 +1,6 @@
 import torch, os, json
 from diffsynth.pipelines.qwen_image import QwenImagePipeline, ModelConfig
-from diffsynth.trainers.fp8_training import FP8QwenImageTrainingModule, add_fp8_training_parsers
+from diffsynth.trainers.fp8_training import FP8QwenImageTrainingModule
 from diffsynth.trainers.text_to_image import add_general_parsers, launch_training_task
 from diffsynth.models.lora import QwenImageLoRAConverter
 import argparse
@@ -9,102 +9,216 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 def qwen_image_fp8_parser():
     """Create parser for Qwen Image FP8 training."""
-    parser = argparse.ArgumentParser(description="Train Qwen Image model with FP8")
+    # Use conflict_handler='resolve' to handle any argument conflicts
+    parser = argparse.ArgumentParser(
+        description="Train Qwen Image model with FP8",
+        conflict_handler='resolve'
+    )
 
-    # Add general parsers
+    # Add general parsers first
     parser = add_general_parsers(parser)
-    parser = add_fp8_training_parsers(parser)
 
-    # Model loading arguments
+    # Add FP8-specific arguments
     parser.add_argument(
-        "--model_paths",
-        type=str,
-        default=None,
-        help="JSON string of model paths",
-    )
-    parser.add_argument(
-        "--model_id_with_origin_paths",
-        type=str,
-        default="Qwen/Qwen-Image:transformer/diffusion_pytorch_model*.safetensors,Qwen/Qwen-Image:text_encoder/model*.safetensors,Qwen/Qwen-Image:vae/diffusion_pytorch_model.safetensors",
-        help="Model ID and origin file patterns",
-    )
-    parser.add_argument(
-        "--tokenizer_path",
-        type=str,
-        default=None,
-        help="Tokenizer path",
-    )
-
-    # LoRA arguments
-    parser.add_argument(
-        "--lora_rank",
-        type=int,
-        default=32,
-        help="LoRA rank",
-    )
-    parser.add_argument(
-        "--lora_alpha",
-        type=float,
-        default=32.0,
-        help="LoRA alpha",
-    )
-    parser.add_argument(
-        "--lora_target_modules",
-        type=str,
-        default="to_q,to_k,to_v,to_out,add_q_proj,add_k_proj,add_v_proj,to_add_out,img_mlp.net.2,img_mod.1,txt_mlp.net.2,txt_mod.1",
-        help="LoRA target modules",
-    )
-    parser.add_argument(
-        "--init_lora_weights",
-        type=str,
-        default="kaiming",
-        choices=["gaussian", "kaiming"],
-        help="LoRA weight initialization",
-    )
-    parser.add_argument(
-        "--pretrained_lora_path",
-        type=str,
-        default=None,
-        help="Pretrained LoRA path",
-    )
-    parser.add_argument(
-        "--align_to_opensource_format",
-        default=False,
-        action="store_true",
-        help="Align to opensource format",
-    )
-
-    # Training arguments
-    parser.add_argument(
-        "--use_gradient_checkpointing",
+        "--enable_fp8_dit",
         default=True,
         action="store_true",
-        help="Use gradient checkpointing",
+        help="Enable FP8 training for DiT model",
     )
     parser.add_argument(
-        "--gradient_accumulation_steps",
-        type=int,
-        default=1,
-        help="Gradient accumulation steps",
-    )
-    parser.add_argument(
-        "--save_steps",
-        type=int,
-        default=500,
-        help="Save steps",
-    )
-    parser.add_argument(
-        "--find_unused_parameters",
-        default=False,
+        "--enable_fp8_attention",
+        default=True,
         action="store_true",
-        help="Find unused parameters",
+        help="Enable FP8 attention computation",
     )
     parser.add_argument(
-        "--dataset_num_workers",
-        type=int,
-        default=8,
-        help="Dataset number of workers",
+        "--fp8_scaling_type",
+        type=str,
+        default="dynamic",
+        choices=["dynamic", "delayed"],
+        help="FP8 scaling type for training",
     )
+
+    # Add model loading arguments (only if not already present)
+    if not any(arg.dest == 'model_paths' for arg in parser._actions):
+        parser.add_argument(
+            "--model_paths",
+            type=str,
+            default=None,
+            help="JSON string of model paths",
+        )
+
+    if not any(arg.dest == 'model_id_with_origin_paths' for arg in parser._actions):
+        parser.add_argument(
+            "--model_id_with_origin_paths",
+            type=str,
+            default="Qwen/Qwen-Image:transformer/diffusion_pytorch_model*.safetensors,Qwen/Qwen-Image:text_encoder/model*.safetensors,Qwen/Qwen-Image:vae/diffusion_pytorch_model.safetensors",
+            help="Model ID and origin file patterns",
+        )
+
+    if not any(arg.dest == 'tokenizer_path' for arg in parser._actions):
+        parser.add_argument(
+            "--tokenizer_path",
+            type=str,
+            default=None,
+            help="Tokenizer path",
+        )
+
+    # Add LoRA arguments (only if not already present)
+    if not any(arg.dest == 'lora_rank' for arg in parser._actions):
+        parser.add_argument(
+            "--lora_rank",
+            type=int,
+            default=32,
+            help="LoRA rank",
+        )
+
+    if not any(arg.dest == 'lora_alpha' for arg in parser._actions):
+        parser.add_argument(
+            "--lora_alpha",
+            type=float,
+            default=32.0,
+            help="LoRA alpha",
+        )
+
+    if not any(arg.dest == 'lora_target_modules' for arg in parser._actions):
+        parser.add_argument(
+            "--lora_target_modules",
+            type=str,
+            default="to_q,to_k,to_v,to_out,add_q_proj,add_k_proj,add_v_proj,to_add_out,img_mlp.net.2,img_mod.1,txt_mlp.net.2,txt_mod.1",
+            help="LoRA target modules",
+        )
+
+    if not any(arg.dest == 'init_lora_weights' for arg in parser._actions):
+        parser.add_argument(
+            "--init_lora_weights",
+            type=str,
+            default="kaiming",
+            choices=["gaussian", "kaiming"],
+            help="LoRA weight initialization",
+        )
+
+    if not any(arg.dest == 'pretrained_lora_path' for arg in parser._actions):
+        parser.add_argument(
+            "--pretrained_lora_path",
+            type=str,
+            default=None,
+            help="Pretrained LoRA path",
+        )
+
+    if not any(arg.dest == 'align_to_opensource_format' for arg in parser._actions):
+        parser.add_argument(
+            "--align_to_opensource_format",
+            default=False,
+            action="store_true",
+            help="Align to opensource format",
+        )
+
+    # Add training arguments (only if not already present)
+    if not any(arg.dest == 'use_gradient_checkpointing' for arg in parser._actions):
+        parser.add_argument(
+            "--use_gradient_checkpointing",
+            default=True,
+            action="store_true",
+            help="Use gradient checkpointing",
+        )
+
+    if not any(arg.dest == 'gradient_accumulation_steps' for arg in parser._actions):
+        parser.add_argument(
+            "--gradient_accumulation_steps",
+            type=int,
+            default=1,
+            help="Gradient accumulation steps",
+        )
+
+    if not any(arg.dest == 'save_steps' for arg in parser._actions):
+        parser.add_argument(
+            "--save_steps",
+            type=int,
+            default=500,
+            help="Save steps",
+        )
+
+    if not any(arg.dest == 'find_unused_parameters' for arg in parser._actions):
+        parser.add_argument(
+            "--find_unused_parameters",
+            default=False,
+            action="store_true",
+            help="Find unused parameters",
+        )
+
+    if not any(arg.dest == 'dataset_num_workers' for arg in parser._actions):
+        parser.add_argument(
+            "--dataset_num_workers",
+            type=int,
+            default=8,
+            help="Dataset number of workers",
+        )
+
+    # Add additional arguments that might be needed
+    if not any(arg.dest == 'dataset_base_path' for arg in parser._actions):
+        parser.add_argument(
+            "--dataset_base_path",
+            type=str,
+            default=None,
+            help="Dataset base path",
+        )
+
+    if not any(arg.dest == 'dataset_metadata_path' for arg in parser._actions):
+        parser.add_argument(
+            "--dataset_metadata_path",
+            type=str,
+            default=None,
+            help="Dataset metadata path",
+        )
+
+    if not any(arg.dest == 'max_pixels' for arg in parser._actions):
+        parser.add_argument(
+            "--max_pixels",
+            type=int,
+            default=1048576,
+            help="Maximum pixels per image",
+        )
+
+    if not any(arg.dest == 'dataset_repeat' for arg in parser._actions):
+        parser.add_argument(
+            "--dataset_repeat",
+            type=int,
+            default=50,
+            help="Dataset repeat count",
+        )
+
+    if not any(arg.dest == 'num_epochs' for arg in parser._actions):
+        parser.add_argument(
+            "--num_epochs",
+            type=int,
+            default=5,
+            help="Number of epochs",
+        )
+
+    if not any(arg.dest == 'remove_prefix_in_ckpt' for arg in parser._actions):
+        parser.add_argument(
+            "--remove_prefix_in_ckpt",
+            type=str,
+            default="pipe.dit.",
+            help="Remove prefix in checkpoint",
+        )
+
+    if not any(arg.dest == 'lora_base_model' for arg in parser._actions):
+        parser.add_argument(
+            "--lora_base_model",
+            type=str,
+            default="dit",
+            help="LoRA base model",
+        )
+
+    if not any(arg.dest == 'use_gradient_checkpointing_offload' for arg in parser._actions):
+        parser.add_argument(
+            "--use_gradient_checkpointing_offload",
+            default=False,
+            action="store_true",
+            help="Use gradient checkpointing with offload",
+        )
 
     return parser
 

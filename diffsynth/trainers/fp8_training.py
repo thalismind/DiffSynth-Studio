@@ -44,7 +44,7 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
         # Load models with selective FP8 conversion
         self.load_models_with_fp8(model_configs, tokenizer_config)
 
-        # Add LoRA if specified
+        # Add LoRA BEFORE FP8 conversion (PEFT doesn't support Float8Linear)
         if lora_target_modules:
             self.add_lora_to_model(
                 self.pipe.dit,
@@ -55,6 +55,16 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
                 pretrained_lora_path=pretrained_lora_path,
                 state_dict_converter=state_dict_converter
             )
+
+        # Convert DiT to FP8 AFTER LoRA injection
+        if self.enable_fp8_dit:
+            self.convert_dit_to_fp8()
+
+        # Set training scheduler
+        self.pipe.scheduler.set_timesteps(1000, training=True)
+
+        # Freeze VAE and text encoder
+        self.freeze_parameters()
 
     def load_models_with_fp8(self, model_configs, tokenizer_config):
         """Load models with selective FP8 conversion for DiT only."""
@@ -93,15 +103,7 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
             from transformers import Qwen2Tokenizer
             self.pipe.tokenizer = Qwen2Tokenizer.from_pretrained(tokenizer_config.path)
 
-        # Convert DiT to FP8 if enabled
-        if self.enable_fp8_dit:
-            self.convert_dit_to_fp8()
-
-        # Set training scheduler
-        self.pipe.scheduler.set_timesteps(1000, training=True)
-
-        # Freeze VAE and text encoder
-        self.freeze_parameters()
+        # Note: FP8 conversion is done after LoRA injection in __init__
 
     def load_models(self):
         """Load models - implemented in __init__ for FP8 training."""

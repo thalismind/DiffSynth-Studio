@@ -220,6 +220,8 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
             dit=self.pipe.dit,
             latents=noisy_latents,
             timestep=timestep,
+            height=latents.shape[2] * 16,  # latents are 1/16 of image size
+            width=latents.shape[3] * 16,   # latents are 1/16 of image size
             **prompt_emb,
             **extra_input,
             enable_fp8_attention=self.enable_fp8_attention,

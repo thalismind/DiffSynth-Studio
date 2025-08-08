@@ -15,6 +15,14 @@ def launch_fp8_training_task(model, args):
     if hasattr(args, 'dataset_path') and args.dataset_path and not hasattr(args, 'dataset_base_path'):
         args.dataset_base_path = args.dataset_path
 
+    # Debug: Print dataset arguments
+    print("DEBUG: Dataset arguments:")
+    print(f"  dataset_base_path: {getattr(args, 'dataset_base_path', 'NOT SET')}")
+    print(f"  dataset_metadata_path: {getattr(args, 'dataset_metadata_path', 'NOT SET')}")
+    print(f"  data_file_keys: {getattr(args, 'data_file_keys', 'NOT SET')}")
+    print(f"  max_pixels: {getattr(args, 'max_pixels', 'NOT SET')}")
+    print(f"  dataset_repeat: {getattr(args, 'dataset_repeat', 'NOT SET')}")
+
     # dataset and data loader
     dataset = ImageDataset(args=args)
     train_loader = torch.utils.data.DataLoader(

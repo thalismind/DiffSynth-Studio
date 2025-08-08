@@ -6,11 +6,59 @@ from diffsynth.trainers.utils import ImageDataset, ModelLogger, launch_training_
 from diffsynth.models.lora import QwenImageLoRAConverter
 import argparse
 import lightning as pl
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
+import os
+import torch
+import torchvision
+from torchvision import transforms
+import pandas as pd
+from PIL import Image
+import lightning as pl
+from diffsynth.trainers.fp8_training import FP8QwenImageTrainingModule
+from diffsynth.trainers.text_to_image import add_general_parsers
+from diffsynth.pipelines.qwen_image import ModelConfig
+
+
+class CustomImageDataset(torch.utils.data.Dataset):
+    """Custom dataset that works with the current structure but returns tensors like TextImageDataset."""
+
+    def __init__(self, dataset_base_path, dataset_metadata_path, height=1024, width=1024, center_crop=True, random_flip=False, steps_per_epoch=10000):
+        self.steps_per_epoch = steps_per_epoch
+
+        # Load metadata
+        metadata = pd.read_csv(dataset_metadata_path)
+        self.path = [os.path.join(dataset_base_path, file_name) for file_name in metadata["image"]]
+        self.text = metadata["prompt"].to_list()
+
+        self.height = height
+        self.width = width
+        self.image_processor = transforms.Compose(
+            [
+                transforms.CenterCrop((height, width)) if center_crop else transforms.RandomCrop((height, width)),
+                transforms.RandomHorizontalFlip() if random_flip else transforms.Lambda(lambda x: x),
+                transforms.ToTensor(),
+                transforms.Normalize([0.5], [0.5]),
+            ]
+        )
+
+    def __getitem__(self, index):
+        data_id = torch.randint(0, len(self.path), (1,))[0]
+        data_id = (data_id + index) % len(self.path)  # For fixed seed.
+        text = self.text[data_id]
+        image = Image.open(self.path[data_id]).convert("RGB")
+        target_height, target_width = self.height, self.width
+        width, height = image.size
+        scale = max(target_width / width, target_height / height)
+        shape = [round(height*scale), round(width*scale)]
+        image = torchvision.transforms.functional.resize(image, shape, interpolation=transforms.InterpolationMode.BILINEAR)
+        image = self.image_processor(image)
+        return {"text": text, "image": image}
+
+    def __len__(self):
+        return self.steps_per_epoch
 
 
 def launch_fp8_training_task(model, args):
-    """Custom launch function for FP8 training that uses ImageDataset."""
+    """Custom launch function for FP8 training that uses CustomImageDataset."""
     # Handle dataset path mapping
     if hasattr(args, 'dataset_path') and args.dataset_path and not hasattr(args, 'dataset_base_path'):
         args.dataset_base_path = args.dataset_path
@@ -19,12 +67,19 @@ def launch_fp8_training_task(model, args):
     print("DEBUG: Dataset arguments:")
     print(f"  dataset_base_path: {getattr(args, 'dataset_base_path', 'NOT SET')}")
     print(f"  dataset_metadata_path: {getattr(args, 'dataset_metadata_path', 'NOT SET')}")
-    print(f"  data_file_keys: {getattr(args, 'data_file_keys', 'NOT SET')}")
-    print(f"  max_pixels: {getattr(args, 'max_pixels', 'NOT SET')}")
-    print(f"  dataset_repeat: {getattr(args, 'dataset_repeat', 'NOT SET')}")
+    print(f"  height: {getattr(args, 'height', 'NOT SET')}")
+    print(f"  width: {getattr(args, 'width', 'NOT SET')}")
 
-    # dataset and data loader
-    dataset = ImageDataset(args=args)
+    # dataset and data loader - use CustomImageDataset that works with current structure
+    dataset = CustomImageDataset(
+        dataset_base_path=args.dataset_base_path,
+        dataset_metadata_path=args.dataset_metadata_path,
+        height=args.height,
+        width=args.width,
+        center_crop=args.center_crop,
+        random_flip=args.random_flip,
+        steps_per_epoch=args.steps_per_epoch * args.batch_size
+    )
     train_loader = torch.utils.data.DataLoader(
         dataset,
         shuffle=True,
@@ -227,12 +282,20 @@ def qwen_image_fp8_parser():
         )
 
     # Add additional arguments that might be needed
+    if not any(arg.dest == 'dataset_path' for arg in parser._actions):
+        parser.add_argument(
+            "--dataset_path",
+            type=str,
+            default=None,
+            help="Dataset path (should contain train/metadata.csv)",
+        )
+
     if not any(arg.dest == 'dataset_base_path' for arg in parser._actions):
         parser.add_argument(
             "--dataset_base_path",
             type=str,
             default=None,
-            help="Dataset base path",
+            help="Dataset base path (alternative to dataset_path)",
         )
 
     if not any(arg.dest == 'dataset_metadata_path' for arg in parser._actions):

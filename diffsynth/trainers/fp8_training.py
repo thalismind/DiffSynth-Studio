@@ -108,13 +108,16 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
         try:
             from torchao.float8 import convert_to_float8_training, Float8LinearConfig, ScalingType, CastConfig
 
-            # Configure FP8 conversion for DiT
+            # Configure FP8 conversion for DiT using the correct API
             config = Float8LinearConfig(
-                enable_amax_init=False,
-                enable_pre_and_post_forward=False,
                 cast_config_input=CastConfig(scaling_type=ScalingType.DYNAMIC),
                 cast_config_weight=CastConfig(scaling_type=ScalingType.DYNAMIC),
                 cast_config_grad_output=CastConfig(scaling_type=ScalingType.DYNAMIC),
+                enable_fsdp_float8_all_gather=False,
+                pad_inner_dim=False,
+                emulate=False,
+                force_recompute_fp8_weight_in_bwd=False,
+                round_scales_to_power_of_2=False,
             )
 
             # Convert DiT to FP8

@@ -132,7 +132,8 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
             self.enable_fp8_dit = False
 
     def freeze_parameters(self):
-        """Freeze VAE and text encoder parameters."""
+        """Freeze VAE and text encoder, keep DiT trainable."""
+        # Freeze VAE and text encoder
         if self.pipe.vae is not None:
             self.pipe.vae.requires_grad_(False)
             self.pipe.vae.eval()
@@ -177,46 +178,52 @@ class FP8QwenImageTrainingModule(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         """Training step with FP8 support."""
-        # Data
+        # Prepare inputs
         text, image = batch["text"], batch["image"]
 
-        # Prepare input parameters
-        self.pipe.device = self.device
+        # Encode text prompt
         prompt_emb = self.pipe.encode_prompt(text, positive=True)
 
-        # VAE encoding - keep in bf16
-        if "latents" in batch:
-            latents = batch["latents"].to(dtype=torch.bfloat16, device=self.device)
-        else:
-            latents = self.pipe.vae_encoder(image.to(dtype=torch.bfloat16, device=self.device))
+        # Encode image with VAE (keep in bf16 to avoid mixed dtype)
+        latents = self.pipe.vae_encoder(image.to(dtype=torch.bfloat16, device=self.device))
 
+        # Prepare noise and timestep
         noise = torch.randn_like(latents)
         timestep_id = torch.randint(0, self.pipe.scheduler.num_train_timesteps, (1,))
-        timestep = self.pipe.scheduler.timesteps[timestep_id].to(self.device)
+        timestep = self.pipe.scheduler.timesteps[timestep_id].to(dtype=self.pipe.torch_dtype, device=self.device)
+
+        # Prepare extra inputs
         extra_input = self.pipe.prepare_extra_input(latents)
+
+        # Add noise to latents
         noisy_latents = self.pipe.scheduler.add_noise(latents, noise, timestep)
         training_target = self.pipe.scheduler.training_target(latents, noise, timestep)
 
-        # Compute loss with FP8 attention if enabled
-        noise_pred = self.pipe.denoising_model()(
-            noisy_latents, timestep=timestep, **prompt_emb, **extra_input,
-            use_gradient_checkpointing=self.use_gradient_checkpointing,
-            enable_fp8_attention=self.enable_fp8_attention
+        # Forward pass through DiT with FP8 attention
+        noise_pred = self.pipe.model_fn(
+            dit=self.pipe.dit,
+            latents=noisy_latents,
+            timestep=timestep,
+            **prompt_emb,
+            **extra_input,
+            enable_fp8_attention=self.enable_fp8_attention,
+            use_gradient_checkpointing=self.use_gradient_checkpointing
         )
 
-        # Ensure loss computation is in float32 for stability
+        # Compute loss (in float32 for stability)
         loss = torch.nn.functional.mse_loss(noise_pred.float(), training_target.float())
         loss = loss * self.pipe.scheduler.training_weight(timestep)
 
-        # Record log
+        # Log loss
         self.log("train_loss", loss, prog_bar=True)
         return loss
 
     def configure_optimizers(self):
-        """Configure optimizer for trainable parameters."""
-        trainable_modules = filter(lambda p: p.requires_grad, self.pipe.denoising_model().parameters())
+        # Use self.pipe.dit instead of self.pipe.denoising_model() since QwenImagePipeline doesn't have denoising_model method
+        trainable_modules = filter(lambda p: p.requires_grad, self.pipe.dit.parameters())
         optimizer = torch.optim.AdamW(trainable_modules, lr=self.learning_rate)
-        return optimizer
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self.num_epochs)
+        return {"optimizer": optimizer, "lr_scheduler": scheduler}
 
     def on_save_checkpoint(self, checkpoint):
         """Save only trainable parameters."""

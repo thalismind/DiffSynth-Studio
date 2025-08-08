@@ -25,7 +25,7 @@ class QwenImagePipeline(BasePipeline):
             height_division_factor=16, width_division_factor=16,
         )
         from transformers import Qwen2Tokenizer
-        
+
         self.scheduler = FlowMatchScheduler(sigma_min=0, sigma_max=1, extra_one_step=True, exponential_shift=True, exponential_shift_mu=0.8, shift_terminal=0.02)
         self.text_encoder: QwenImageTextEncoder = None
         self.dit: QwenImageDiT = None
@@ -41,34 +41,54 @@ class QwenImagePipeline(BasePipeline):
             QwenImageUnit_EntityControl(),
         ]
         self.model_fn = model_fn_qwen_image
-        
-        
+
+
     def load_lora(self, module, path, alpha=1):
         loader = GeneralLoRALoader(torch_dtype=self.torch_dtype, device=self.device)
         lora = load_state_dict(path, torch_dtype=self.torch_dtype, device=self.device)
         loader.load(module, lora, alpha=alpha)
-    
-    
+
+
     def training_loss(self, **inputs):
         timestep_id = torch.randint(0, self.scheduler.num_train_timesteps, (1,))
         timestep = self.scheduler.timesteps[timestep_id].to(dtype=self.torch_dtype, device=self.device)
-        
+
         inputs["latents"] = self.scheduler.add_noise(inputs["input_latents"], inputs["noise"], timestep)
         training_target = self.scheduler.training_target(inputs["input_latents"], inputs["noise"], timestep)
-        
+
         noise_pred = self.model_fn(**inputs, timestep=timestep)
-        
+
         loss = torch.nn.functional.mse_loss(noise_pred.float(), training_target.float())
         loss = loss * self.scheduler.training_weight(timestep)
         return loss
-    
-    
+
+    def encode_prompt(self, prompt, positive=True):
+        """Encode prompt using the prompt embedder unit."""
+        # Use the prompt embedder unit to encode the prompt
+        prompt_embedder = QwenImageUnit_PromptEmbedder()
+        result = prompt_embedder.process(self, prompt)
+        return result
+
+    def prepare_extra_input(self, latents=None):
+        """Prepare extra inputs for the model."""
+        # For Qwen Image, we don't need additional inputs beyond the latents
+        return {}
+
+    def vae_encoder(self, image, tiled=False, tile_size=64, tile_stride=32):
+        """Encode image using VAE encoder."""
+        return self.vae.encode(image, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride)
+
+    def model_fn(self, **kwargs):
+        """Model function for inference."""
+        return model_fn_qwen_image(**kwargs)
+
+
     def enable_vram_management(self, num_persistent_param_in_dit=None, vram_limit=None, vram_buffer=0.5, enable_dit_fp8_computation=False):
         self.vram_management_enabled = True
         if vram_limit is None:
             vram_limit = self.get_vram()
         vram_limit = vram_limit - vram_buffer
-        
+
         if self.text_encoder is not None:
             from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLRotaryEmbedding, Qwen2RMSNorm
             dtype = next(iter(self.text_encoder.parameters())).dtype
@@ -163,8 +183,8 @@ class QwenImagePipeline(BasePipeline):
                 ),
                 vram_limit=vram_limit,
             )
-    
-    
+
+
     @staticmethod
     def from_pretrained(
         torch_dtype: torch.dtype = torch.bfloat16,
@@ -181,7 +201,7 @@ class QwenImagePipeline(BasePipeline):
                 device=model_config.offload_device or device,
                 torch_dtype=model_config.offload_dtype or torch_dtype
             )
-        
+
         # Initialize pipeline
         pipe = QwenImagePipeline(device=device, torch_dtype=torch_dtype)
         pipe.text_encoder = model_manager.fetch_model("qwen_image_text_encoder")
@@ -192,8 +212,8 @@ class QwenImagePipeline(BasePipeline):
             from transformers import Qwen2Tokenizer
             pipe.tokenizer = Qwen2Tokenizer.from_pretrained(tokenizer_config.path)
         return pipe
-    
-    
+
+
     @torch.no_grad()
     def __call__(
         self,
@@ -227,7 +247,7 @@ class QwenImagePipeline(BasePipeline):
     ):
         # Scheduler
         self.scheduler.set_timesteps(num_inference_steps, denoising_strength=denoising_strength, dynamic_shift_len=(height // 16) * (width // 16))
-        
+
         # Parameters
         inputs_posi = {
             "prompt": prompt,
@@ -263,7 +283,7 @@ class QwenImagePipeline(BasePipeline):
 
             # Scheduler
             inputs_shared["latents"] = self.scheduler.step(noise_pred, self.scheduler.timesteps[progress_id], inputs_shared["latents"])
-        
+
         # Decode
         self.load_models_to_device(['vae'])
         image = self.vae.decode(inputs_shared["latents"], device=self.device, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride)
@@ -323,7 +343,7 @@ class QwenImageUnit_PromptEmbedder(PipelineUnit):
             input_params_nega={"prompt": "negative_prompt"},
             onload_model_names=("text_encoder",)
         )
-        
+
     def extract_masked_hidden(self, hidden_states: torch.Tensor, mask: torch.Tensor):
         bool_mask = mask.bool()
         valid_lengths = bool_mask.sum(dim=1)
@@ -339,7 +359,7 @@ class QwenImageUnit_PromptEmbedder(PipelineUnit):
             txt = [template.format(e) for e in prompt]
             txt_tokens = pipe.tokenizer(txt, max_length=1024+drop_idx, padding=True, truncation=True, return_tensors="pt").to(pipe.device)
             hidden_states = pipe.text_encoder(input_ids=txt_tokens.input_ids, attention_mask=txt_tokens.attention_mask, output_hidden_states=True,)[-1]
-            
+
             split_hidden_states = self.extract_masked_hidden(hidden_states, txt_tokens.attention_mask)
             split_hidden_states = [e[drop_idx:] for e in split_hidden_states]
             attn_mask_list = [torch.ones(e.size(0), dtype=torch.long, device=e.device) for e in split_hidden_states]
@@ -374,7 +394,7 @@ class QwenImageUnit_EntityControl(PipelineUnit):
             txt = [template.format(e) for e in prompt]
             txt_tokens = pipe.tokenizer(txt, max_length=1024+drop_idx, padding=True, truncation=True, return_tensors="pt").to(pipe.device)
             hidden_states = pipe.text_encoder(input_ids=txt_tokens.input_ids, attention_mask=txt_tokens.attention_mask, output_hidden_states=True,)[-1]
-            
+
             split_hidden_states = self.extract_masked_hidden(hidden_states, txt_tokens.attention_mask)
             split_hidden_states = [e[drop_idx:] for e in split_hidden_states]
             attn_mask_list = [torch.ones(e.size(0), dtype=torch.long, device=e.device) for e in split_hidden_states]
@@ -450,9 +470,9 @@ def model_fn_qwen_image(
     img_shapes = [(latents.shape[0], latents.shape[2]//2, latents.shape[3]//2)]
     txt_seq_lens = prompt_emb_mask.sum(dim=1).tolist()
     timestep = timestep / 1000
-    
+
     image = rearrange(latents, "B C (H P) (W Q) -> B (H W) (C P Q)", H=height//16, W=width//16, P=2, Q=2)
-    
+
     image = dit.img_in(image)
     conditioning = dit.time_text_embed(timestep, image.dtype)
 
@@ -478,9 +498,9 @@ def model_fn_qwen_image(
             attention_mask=attention_mask,
             enable_fp8_attention=enable_fp8_attention,
         )
-    
+
     image = dit.norm_out(image, conditioning)
     image = dit.proj_out(image)
-    
+
     latents = rearrange(image, "B (H W) (C P Q) -> B C (H P) (W Q)", H=height//16, W=width//16, P=2, Q=2)
     return latents

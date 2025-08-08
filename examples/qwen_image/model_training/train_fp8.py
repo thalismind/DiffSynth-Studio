@@ -11,6 +11,10 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 def launch_fp8_training_task(model, args):
     """Custom launch function for FP8 training that uses ImageDataset."""
+    # Handle dataset path mapping
+    if hasattr(args, 'dataset_path') and args.dataset_path and not hasattr(args, 'dataset_base_path'):
+        args.dataset_base_path = args.dataset_path
+
     # dataset and data loader
     dataset = ImageDataset(args=args)
     train_loader = torch.utils.data.DataLoader(
@@ -70,6 +74,12 @@ def qwen_image_fp8_parser():
 
     # Add general parsers first
     parser = add_general_parsers(parser)
+
+    # Make dataset_path optional since we use dataset_base_path
+    for action in parser._actions:
+        if action.dest == 'dataset_path':
+            action.required = False
+            action.help = "Dataset path (optional, use --dataset_base_path instead)"
 
     # Add FP8-specific arguments
     parser.add_argument(
@@ -239,6 +249,14 @@ def qwen_image_fp8_parser():
             type=int,
             default=50,
             help="Dataset repeat count",
+        )
+
+    if not any(arg.dest == 'data_file_keys' for arg in parser._actions):
+        parser.add_argument(
+            "--data_file_keys",
+            type=str,
+            default="image",
+            help="Data file keys (comma-separated)",
         )
 
     if not any(arg.dest == 'num_epochs' for arg in parser._actions):

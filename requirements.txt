@@ -14,3 +14,7 @@ ftfy
 pynvml
 pandas
 accelerate
+torchao
+peft
+lightning
+datasets
